@@ -3,7 +3,95 @@
  */
 
 const HUNK_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
-const GIT_DIFF_RE = /^diff --git ("[^"]+"|\S+) ("[^"]+"|\S+)$/;
+
+/**
+ * Read a double-quoted git path token starting at `start`, handling backslash escapes.
+ * @param {string} str
+ * @param {number} start
+ * @returns {{ raw: string, end: number } | null}
+ */
+function readQuotedToken(str, start) {
+  if (str[start] !== '"') {
+    return null;
+  }
+  let i = start + 1;
+  while (i < str.length) {
+    if (str[i] === "\\") {
+      i += 2;
+      continue;
+    }
+    if (str[i] === '"') {
+      return { raw: str.slice(start, i + 1), end: i + 1 };
+    }
+    i += 1;
+  }
+  return null;
+}
+
+/**
+ * Parse a `diff --git <old> <new>` header line, supporting both quoted and
+ * unquoted filenames containing spaces.
+ * @param {string} line
+ * @returns {{ oldRaw: string, newRaw: string } | null}
+ */
+function parseGitDiffHeader(line) {
+  if (!line.startsWith("diff --git ")) {
+    return null;
+  }
+  const rest = line.slice("diff --git ".length);
+  if (!rest) {
+    return null;
+  }
+
+  if (rest[0] === '"') {
+    const first = readQuotedToken(rest, 0);
+    if (!first || rest[first.end] !== " ") {
+      return null;
+    }
+    const second = rest.slice(first.end + 1);
+    if (!second) {
+      return null;
+    }
+    return { oldRaw: first.raw, newRaw: second };
+  }
+
+  if (rest.endsWith('"')) {
+    for (let idx = rest.indexOf(' "'); idx !== -1; idx = rest.indexOf(' "', idx + 1)) {
+      const second = readQuotedToken(rest, idx + 1);
+      if (second && second.end === rest.length && idx > 0) {
+        return { oldRaw: rest.slice(0, idx), newRaw: second.raw };
+      }
+    }
+  }
+
+  if (rest.length % 2 === 1) {
+    const mid = (rest.length - 1) / 2;
+    if (rest[mid] === " ") {
+      const left = rest.slice(0, mid);
+      const right = rest.slice(mid + 1);
+      if (
+        (left.startsWith("a/") && right.startsWith("b/") && left.slice(2) === right.slice(2)) ||
+        left === right
+      ) {
+        return { oldRaw: left, newRaw: right };
+      }
+    }
+  }
+
+  if (rest.startsWith("a/")) {
+    const sep = rest.indexOf(" b/");
+    if (sep !== -1) {
+      return { oldRaw: rest.slice(0, sep), newRaw: rest.slice(sep + 1) };
+    }
+  }
+
+  const space = rest.indexOf(" ");
+  if (space > 0 && space < rest.length - 1) {
+    return { oldRaw: rest.slice(0, space), newRaw: rest.slice(space + 1) };
+  }
+
+  return null;
+}
 
 /**
  * @typedef {'context' | 'add' | 'del' | 'meta'} LineKind
@@ -57,6 +145,11 @@ export function parseUnifiedDiff(text) {
   let current = null;
   /** @type {Hunk | null} */
   let hunk = null;
+  /** @type {Hunk | null} */
+  let trailingMetaHunk = null;
+  let sawMinusHeader = false;
+  let remainingOld = 0;
+  let remainingNew = 0;
   let oldLine = 0;
   let newLine = 0;
 
@@ -66,6 +159,10 @@ export function parseUnifiedDiff(text) {
    */
   function startFile(init = {}) {
     hunk = null;
+    trailingMetaHunk = null;
+    sawMinusHeader = false;
+    remainingOld = 0;
+    remainingNew = 0;
     const file = {
       oldPath: init.oldPath ?? "",
       newPath: init.newPath ?? "",
@@ -93,16 +190,17 @@ export function parseUnifiedDiff(text) {
    * @returns {string}
    */
   function cleanPath(value) {
-    let path = value.trim();
+    let path = value;
+    const tab = path.indexOf("\t");
+    if (tab !== -1) {
+      path = path.slice(0, tab);
+    }
+    path = path.trim();
     if (
       (path.startsWith('"') && path.endsWith('"')) ||
       (path.startsWith("'") && path.endsWith("'"))
     ) {
       path = path.slice(1, -1);
-    }
-    const tab = path.indexOf("\t");
-    if (tab !== -1) {
-      path = path.slice(0, tab);
     }
     if (path === "/dev/null") {
       return path;
@@ -142,14 +240,32 @@ export function parseUnifiedDiff(text) {
         : current.newPath || current.oldPath;
   }
 
+  function closeHunkIfDone() {
+    if (hunk && remainingOld <= 0 && remainingNew <= 0) {
+      trailingMetaHunk = hunk;
+      hunk = null;
+    }
+  }
+
   for (const line of rawLines) {
-    const gitMatch = line.match(GIT_DIFF_RE);
-    if (gitMatch) {
+    if (!hunk && trailingMetaHunk && line.startsWith("\\")) {
+      trailingMetaHunk.lines.push({
+        kind: "meta",
+        text: line.slice(1).trimStart(),
+        oldLine: null,
+        newLine: null,
+      });
+      continue;
+    }
+    trailingMetaHunk = null;
+
+    const gitHeader = parseGitDiffHeader(line);
+    if (gitHeader) {
       if (current) {
         finalizePath();
       }
-      const oldPath = cleanPath(gitMatch[1]);
-      const newPath = cleanPath(gitMatch[2]);
+      const oldPath = cleanPath(gitHeader.oldRaw);
+      const newPath = cleanPath(gitHeader.newRaw);
       startFile({
         oldPath,
         newPath,
@@ -159,35 +275,50 @@ export function parseUnifiedDiff(text) {
       continue;
     }
 
-    if (line.startsWith("new file mode")) {
+    if (!hunk && line.startsWith("new file mode")) {
       const file = ensureFile();
       file.status = "add";
       continue;
     }
 
-    if (line.startsWith("deleted file mode")) {
+    if (!hunk && line.startsWith("deleted file mode")) {
       const file = ensureFile();
       file.status = "delete";
       continue;
     }
 
-    if (line.startsWith("rename from ")) {
+    if (!hunk && line.startsWith("rename from ")) {
       const file = ensureFile();
       file.oldPath = cleanPath(line.slice("rename from ".length));
       continue;
     }
 
-    if (line.startsWith("rename to ")) {
+    if (!hunk && line.startsWith("rename to ")) {
       const file = ensureFile();
       file.newPath = cleanPath(line.slice("rename to ".length));
       continue;
     }
 
     if (
-      line.startsWith("Binary files ") ||
-      line.startsWith("GIT binary patch") ||
-      line === "Binary files differ"
+      !hunk &&
+      (line.startsWith("Binary files ") ||
+        line.startsWith("GIT binary patch") ||
+        line === "Binary files differ")
     ) {
+      if (current && (current.hunks.length > 0 || current.binary)) {
+        finalizePath();
+        const binMatch = line.match(/^Binary files (.+) and (.+) differ$/);
+        if (binMatch) {
+          startFile({
+            oldPath: cleanPath(binMatch[1]),
+            newPath: cleanPath(binMatch[2]),
+            binary: true,
+          });
+          continue;
+        }
+        startFile({ binary: true });
+        continue;
+      }
       const file = ensureFile();
       file.binary = true;
       hunk = null;
@@ -195,8 +326,14 @@ export function parseUnifiedDiff(text) {
     }
 
     if (line.startsWith("--- ") && !hunk) {
-      const file = current ? current : startFile();
-      file.oldPath = cleanPath(line.slice(4));
+      if (!current || current.hunks.length > 0 || current.binary || sawMinusHeader) {
+        if (current) {
+          finalizePath();
+        }
+        startFile();
+      }
+      sawMinusHeader = true;
+      current.oldPath = cleanPath(line.slice(4));
       continue;
     }
 
@@ -220,6 +357,9 @@ export function parseUnifiedDiff(text) {
       file.hunks.push(hunk);
       oldLine = hunk.oldStart;
       newLine = hunk.newStart;
+      remainingOld = hunk.oldCount;
+      remainingNew = hunk.newCount;
+      closeHunkIfDone();
       continue;
     }
 
@@ -230,7 +370,7 @@ export function parseUnifiedDiff(text) {
     const prefix = line[0];
     const body = line.length > 0 ? line.slice(1) : "";
 
-    if (prefix === "+" ) {
+    if (prefix === "+") {
       hunk.lines.push({
         kind: "add",
         text: body,
@@ -239,6 +379,8 @@ export function parseUnifiedDiff(text) {
       });
       current.additions += 1;
       newLine += 1;
+      remainingNew -= 1;
+      closeHunkIfDone();
       continue;
     }
 
@@ -251,6 +393,8 @@ export function parseUnifiedDiff(text) {
       });
       current.deletions += 1;
       oldLine += 1;
+      remainingOld -= 1;
+      closeHunkIfDone();
       continue;
     }
 
@@ -272,6 +416,9 @@ export function parseUnifiedDiff(text) {
     });
     oldLine += 1;
     newLine += 1;
+    remainingOld -= 1;
+    remainingNew -= 1;
+    closeHunkIfDone();
   }
 
   if (current) {

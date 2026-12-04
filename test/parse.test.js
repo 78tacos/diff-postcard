@@ -181,4 +181,140 @@ deleted file mode 100644
     assert.equal(parsed.additions, 1);
     assert.equal(parsed.deletions, 1);
   });
+
+  it("parses multi-file classic unified diffs without merging files", () => {
+    const diff = `--- first.js\t2024-01-01
++++ first.js\t2024-01-02
+@@ -1,2 +1,2 @@
+ const a = 1;
+-const b = 2;
++const b = 3;
+--- second.js\t2024-01-01
++++ second.js\t2024-01-02
+@@ -1,3 +1,2 @@
+ const x = 10;
+-const y = 20;
+ const z = 30;
+`;
+    const parsed = parseUnifiedDiff(diff);
+    assert.equal(parsed.files.length, 2);
+    assert.equal(parsed.additions, 1);
+    assert.equal(parsed.deletions, 2);
+
+    assert.equal(parsed.files[0].path, "first.js");
+    assert.equal(parsed.files[0].additions, 1);
+    assert.equal(parsed.files[0].deletions, 1);
+    assert.equal(parsed.files[0].hunks[0].lines.length, 3);
+
+    assert.equal(parsed.files[1].path, "second.js");
+    assert.equal(parsed.files[1].additions, 0);
+    assert.equal(parsed.files[1].deletions, 1);
+    assert.equal(parsed.files[1].hunks[0].lines.length, 3);
+  });
+
+  it("handles trailing no-newline markers before a subsequent classic diff file", () => {
+    const diff = `--- a/one.txt
++++ b/one.txt
+@@ -1 +1 @@
+-old
+\\ No newline at end of file
++new
+\\ No newline at end of file
+--- a/two.txt
++++ b/two.txt
+@@ -1 +1 @@
+-foo
++bar
+`;
+    const parsed = parseUnifiedDiff(diff);
+    assert.equal(parsed.files.length, 2);
+    assert.equal(parsed.files[0].path, "one.txt");
+    assert.equal(parsed.files[0].hunks[0].lines.filter((l) => l.kind === "meta").length, 2);
+    assert.equal(parsed.files[1].path, "two.txt");
+    assert.equal(parsed.files[1].additions, 1);
+    assert.equal(parsed.files[1].deletions, 1);
+  });
+
+  it("keeps --- and +++ code lines inside an active hunk", () => {
+    const diff = `--- a/doc.md
++++ b/doc.md
+@@ -1,3 +1,3 @@
+ header
+--- old divider
++++ new divider
+ footer
+--- a/next.md
++++ b/next.md
+@@ -1 +1 @@
+-x
++y
+`;
+    const parsed = parseUnifiedDiff(diff);
+    assert.equal(parsed.files.length, 2);
+    assert.equal(parsed.files[0].path, "doc.md");
+    assert.deepEqual(
+      parsed.files[0].hunks[0].lines.map((l) => [l.kind, l.text]),
+      [
+        ["context", "header"],
+        ["del", "-- old divider"],
+        ["add", "++ new divider"],
+        ["context", "footer"],
+      ],
+    );
+    assert.equal(parsed.files[1].path, "next.md");
+    assert.equal(parsed.files[1].additions, 1);
+    assert.equal(parsed.files[1].deletions, 1);
+  });
+
+  it("parses multi-file git diffs containing unquoted filenames with spaces", () => {
+    const diff = `diff --git a/src/first.js b/src/first.js
+index 1111111..2222222 100644
+--- a/src/first.js
++++ b/src/first.js
+@@ -1,2 +1,2 @@
+ keep
+-old1
++new1
+diff --git a/my docs/second file.js b/my docs/second file.js
+index 3333333..4444444 100644
+--- a/my docs/second file.js
++++ b/my docs/second file.js
+@@ -1 +1 @@
+-old2
++new2
+diff --git a/my docs/old name.js b/my docs/new name.js
+similarity index 100%
+rename from my docs/old name.js
+rename to my docs/new name.js
+`;
+    const parsed = parseUnifiedDiff(diff);
+    assert.equal(parsed.files.length, 3);
+    assert.equal(parsed.additions, 2);
+    assert.equal(parsed.deletions, 2);
+
+    assert.equal(parsed.files[0].path, "src/first.js");
+    assert.equal(parsed.files[0].additions, 1);
+    assert.equal(parsed.files[0].deletions, 1);
+
+    assert.equal(parsed.files[1].path, "my docs/second file.js");
+    assert.equal(parsed.files[1].status, "modify");
+    assert.equal(parsed.files[1].additions, 1);
+    assert.equal(parsed.files[1].deletions, 1);
+
+    assert.equal(parsed.files[2].status, "rename");
+    assert.equal(parsed.files[2].oldPath, "my docs/old name.js");
+    assert.equal(parsed.files[2].newPath, "my docs/new name.js");
+  });
+
+  it("parses unquoted git headers with spaces and embedded ' b/' without ---/+++", () => {
+    const diff = `diff --git a/dir b/file name.txt b/dir b/file name.txt
+new file mode 100644
+`;
+    const parsed = parseUnifiedDiff(diff);
+    assert.equal(parsed.files.length, 1);
+    assert.equal(parsed.files[0].status, "add");
+    assert.equal(parsed.files[0].path, "dir b/file name.txt");
+    assert.equal(parsed.files[0].oldPath, "dir b/file name.txt");
+    assert.equal(parsed.files[0].newPath, "dir b/file name.txt");
+  });
 });
