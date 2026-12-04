@@ -317,4 +317,49 @@ new file mode 100644
     assert.equal(parsed.files[0].oldPath, "dir b/file name.txt");
     assert.equal(parsed.files[0].newPath, "dir b/file name.txt");
   });
+
+  it("splits unquoted renames on the equal-length b/ separator, not the first b/", () => {
+    const headerOnly = parseUnifiedDiff(`diff --git a/dir b/old.txt b/dir b/new.txt
+`).files[0];
+    assert.equal(headerOnly.oldPath, "dir b/old.txt");
+    assert.equal(headerOnly.newPath, "dir b/new.txt");
+    assert.equal(headerOnly.status, "rename");
+
+    const renamed = parseUnifiedDiff(`diff --git a/foo b/aaa b/bar b/zzz
+similarity index 100%
+rename from foo b/aaa
+rename to bar b/zzz
+`).files[0];
+    assert.equal(renamed.oldPath, "foo b/aaa");
+    assert.equal(renamed.newPath, "bar b/zzz");
+    assert.equal(renamed.status, "rename");
+  });
+
+  it("reads copy from/to for 100% copies whose paths contain ' b/'", () => {
+    const sameLength = parseUnifiedDiff(`diff --git a/dir b/same.txt b/other b/copied.txt
+similarity index 100%
+copy from dir b/same.txt
+copy to other b/copied.txt
+`).files[0];
+    assert.equal(sameLength.oldPath, "dir b/same.txt");
+    assert.equal(sameLength.newPath, "other b/copied.txt");
+    assert.equal(sameLength.status, "rename");
+
+    const differentLength = parseUnifiedDiff(`diff --git a/dir b/long-name.txt b/short.txt
+similarity index 100%
+copy from dir b/long-name.txt
+copy to short.txt
+`).files[0];
+    assert.equal(differentLength.oldPath, "dir b/long-name.txt");
+    assert.equal(differentLength.newPath, "short.txt");
+    assert.equal(differentLength.status, "rename");
+
+    const newPathContainsSeparator = parseUnifiedDiff(`diff --git a/file b/X b/yyyyyyyy
+similarity index 100%
+copy from file
+copy to X b/yyyyyyyy
+`).files[0];
+    assert.equal(newPathContainsSeparator.oldPath, "file");
+    assert.equal(newPathContainsSeparator.newPath, "X b/yyyyyyyy");
+  });
 });

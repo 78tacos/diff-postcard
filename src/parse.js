@@ -69,10 +69,9 @@ function parseGitDiffHeader(line) {
     if (rest[mid] === " ") {
       const left = rest.slice(0, mid);
       const right = rest.slice(mid + 1);
-      if (
-        (left.startsWith("a/") && right.startsWith("b/") && left.slice(2) === right.slice(2)) ||
-        left === right
-      ) {
+      // Same-length paths are separated at the midpoint. That stays true for
+      // renames and copies, and for names that themselves contain " b/".
+      if ((left.startsWith("a/") && right.startsWith("b/")) || left === right) {
         return { oldRaw: left, newRaw: right };
       }
     }
@@ -296,6 +295,18 @@ export function parseUnifiedDiff(text) {
     if (!hunk && line.startsWith("rename to ")) {
       const file = ensureFile();
       file.newPath = cleanPath(line.slice("rename to ".length));
+      continue;
+    }
+
+    if (!hunk && line.startsWith("copy from ")) {
+      const file = ensureFile();
+      file.oldPath = cleanPath(line.slice("copy from ".length));
+      continue;
+    }
+
+    if (!hunk && line.startsWith("copy to ")) {
+      const file = ensureFile();
+      file.newPath = cleanPath(line.slice("copy to ".length));
       continue;
     }
 
