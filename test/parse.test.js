@@ -317,4 +317,39 @@ new file mode 100644
     assert.equal(parsed.files[0].oldPath, "dir b/file name.txt");
     assert.equal(parsed.files[0].newPath, "dir b/file name.txt");
   });
+
+  it("splits unquoted git headers with embedded ' b/' when old and new paths differ", () => {
+    const headerOnly = parseUnifiedDiff(
+      `diff --git a/dir b/old.txt b/new.txt\n`,
+    ).files[0];
+    assert.equal(headerOnly.status, "rename");
+    assert.equal(headerOnly.oldPath, "dir b/old.txt");
+    assert.equal(headerOnly.newPath, "new.txt");
+
+    const sameDirHeaderOnly = parseUnifiedDiff(
+      `diff --git a/dir b/old.txt b/dir b/new.txt\n`,
+    ).files[0];
+    assert.equal(sameDirHeaderOnly.status, "rename");
+    assert.equal(sameDirHeaderOnly.oldPath, "dir b/old.txt");
+    assert.equal(sameDirHeaderOnly.newPath, "dir b/new.txt");
+
+    const newHasEmbeddedB = parseUnifiedDiff(
+      `diff --git a/old.txt b/dir b/new.txt\n`,
+    ).files[0];
+    assert.equal(newHasEmbeddedB.status, "rename");
+    assert.equal(newHasEmbeddedB.oldPath, "old.txt");
+    assert.equal(newHasEmbeddedB.newPath, "dir b/new.txt");
+  });
+
+  it("honors copy from and copy to lines including paths containing ' b/'", () => {
+    const copied = parseUnifiedDiff(`diff --git a/dir b/source file.txt b/other/copy file.txt
+similarity index 100%
+copy from dir b/source file.txt
+copy to other/copy file.txt
+`).files[0];
+    assert.equal(copied.status, "rename");
+    assert.equal(copied.oldPath, "dir b/source file.txt");
+    assert.equal(copied.newPath, "other/copy file.txt");
+    assert.equal(copied.path, "dir b/source file.txt → other/copy file.txt");
+  });
 });
