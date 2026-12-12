@@ -28,6 +28,24 @@ function readQuotedToken(str, start) {
   return null;
 }
 
+function commonPrefixLength(a, b) {
+  const limit = Math.min(a.length, b.length);
+  let i = 0;
+  while (i < limit && a[i] === b[i]) {
+    i += 1;
+  }
+  return i;
+}
+
+function commonSuffixLength(a, b) {
+  const limit = Math.min(a.length, b.length);
+  let i = 0;
+  while (i < limit && a[a.length - 1 - i] === b[b.length - 1 - i]) {
+    i += 1;
+  }
+  return i;
+}
+
 /**
  * Parse a `diff --git <old> <new>` header line, supporting both quoted and
  * unquoted filenames containing spaces.
@@ -79,9 +97,19 @@ function parseGitDiffHeader(line) {
   }
 
   if (rest.startsWith("a/")) {
-    const sep = rest.indexOf(" b/");
-    if (sep !== -1) {
-      return { oldRaw: rest.slice(0, sep), newRaw: rest.slice(sep + 1) };
+    let bestSep = -1;
+    let bestScore = -1;
+    for (let sep = rest.indexOf(" b/", 2); sep !== -1; sep = rest.indexOf(" b/", sep + 1)) {
+      const oldPath = rest.slice(2, sep);
+      const newPath = rest.slice(sep + 3);
+      const score = commonPrefixLength(oldPath, newPath) + commonSuffixLength(oldPath, newPath);
+      if (score >= bestScore) {
+        bestScore = score;
+        bestSep = sep;
+      }
+    }
+    if (bestSep !== -1) {
+      return { oldRaw: rest.slice(0, bestSep), newRaw: rest.slice(bestSep + 1) };
     }
   }
 
@@ -287,15 +315,17 @@ export function parseUnifiedDiff(text) {
       continue;
     }
 
-    if (!hunk && line.startsWith("rename from ")) {
+    if (!hunk && (line.startsWith("rename from ") || line.startsWith("copy from "))) {
       const file = ensureFile();
-      file.oldPath = cleanPath(line.slice("rename from ".length));
+      const prefixLen = line.startsWith("rename from ") ? "rename from ".length : "copy from ".length;
+      file.oldPath = cleanPath(line.slice(prefixLen));
       continue;
     }
 
-    if (!hunk && line.startsWith("rename to ")) {
+    if (!hunk && (line.startsWith("rename to ") || line.startsWith("copy to "))) {
       const file = ensureFile();
-      file.newPath = cleanPath(line.slice("rename to ".length));
+      const prefixLen = line.startsWith("rename to ") ? "rename to ".length : "copy to ".length;
+      file.newPath = cleanPath(line.slice(prefixLen));
       continue;
     }
 
